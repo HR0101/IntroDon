@@ -42,7 +42,7 @@ extension GameState {
 // MARK: - Enums
 enum SearchMode: String, CaseIterable, Identifiable {
     case artist = "アーティスト"
-    case playlist = "プレイリスト"
+    case album = "アルバム"
     
     var id: String { self.rawValue }
 }
@@ -66,4 +66,3 @@ enum ActivePlayer {
     case player2
     case none
 }
-
