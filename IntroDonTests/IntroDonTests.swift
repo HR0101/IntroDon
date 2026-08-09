@@ -21,6 +21,7 @@ struct IntroDonTests {
 
         #expect(viewModel.gameState == .idle)
         #expect(service.authorizationRequestCount == 1)
+        #expect(service.chartRequestCount == 1)
     }
 
     @Test
@@ -40,6 +41,7 @@ struct IntroDonTests {
 private final class MockMusicService: MusicServiceProtocol {
     private let isAuthorized: Bool
     private(set) var authorizationRequestCount = 0
+    private(set) var chartRequestCount = 0
 
     init(isAuthorized: Bool) {
         self.isAuthorized = isAuthorized
@@ -48,6 +50,11 @@ private final class MockMusicService: MusicServiceProtocol {
     func requestAuthorization() async -> Bool {
         authorizationRequestCount += 1
         return isAuthorized
+    }
+
+    func chartAlbums() async throws -> [Album] {
+        chartRequestCount += 1
+        return []
     }
 
     func searchCatalog(for term: String) async throws -> CatalogSearchResults {

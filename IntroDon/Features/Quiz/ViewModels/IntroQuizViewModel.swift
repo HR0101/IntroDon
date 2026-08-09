@@ -76,6 +76,12 @@ final class IntroQuizViewModel: ObservableObject {
         gameState = .loading
 
         if await musicService.requestAuthorization() {
+            do {
+                backgroundAlbums = try await musicService.chartAlbums()
+            } catch {
+                // 背景の取得失敗はクイズ本体をブロックしない
+                print("背景用ジャケットの取得に失敗しました: \(error)")
+            }
             gameState = .idle
         } else {
             catalogErrorMessage = "設定アプリでApple Musicへのアクセスを許可してください"
@@ -112,6 +118,7 @@ final class IntroQuizViewModel: ObservableObject {
                 catalogErrorMessage = "「\(term)」の検索結果がありません"
             }
         } catch {
+            print("Apple Music検索エラー: \(String(reflecting: error))")
             catalogErrorMessage = catalogErrorDescription(for: error)
         }
     }
@@ -153,6 +160,7 @@ final class IntroQuizViewModel: ObservableObject {
                 songPool = try await musicService.songs(in: album)
             }
         } catch {
+            print("Apple Music曲取得エラー: \(String(reflecting: error))")
             catalogErrorMessage = catalogErrorDescription(for: error)
             gameState = .idle
             return
@@ -363,10 +371,40 @@ final class IntroQuizViewModel: ObservableObject {
 
     private func catalogErrorDescription(for error: Error) -> String {
         if let localizedError = error as? LocalizedError,
+           error is MusicServiceError,
            let description = localizedError.errorDescription {
             return description
         }
-        return "Apple Musicとの通信に失敗しました。MusicKitの設定と通信環境を確認してください"
+
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorNotConnectedToInternet:
+                return "インターネットに接続されていません"
+            case NSURLErrorTimedOut:
+                return "Apple Musicとの通信がタイムアウトしました。もう一度お試しください"
+            default:
+                break
+            }
+        }
+
+        let diagnosticText = [
+            nsError.domain,
+            nsError.localizedDescription,
+            String(describing: nsError.userInfo)
+        ]
+        .joined(separator: " ")
+        .lowercased()
+
+        if diagnosticText.contains("developer token")
+            || diagnosticText.contains("unauthorized")
+            || diagnosticText.contains("forbidden")
+            || diagnosticText.contains("401")
+            || diagnosticText.contains("403") {
+            return "MusicKitの認証に失敗しました。Developer PortalでApp ID「com.HR.IntroDon」のMusicKitを有効にしてください"
+        }
+
+        return "Apple Musicとの通信に失敗しました（\(nsError.localizedDescription)）"
     }
 }
 
