@@ -1,9 +1,4 @@
-//
-//  IntroDonApp.swift
-//  IntroDon
-//
-//  Created by hara ryuto   on 2025/11/18.
-//
+import SwiftUI
 
 import SwiftUI
 
@@ -15,3 +10,4 @@ struct IntroDonApp: App {
         }
     }
 }
+
