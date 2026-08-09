@@ -3,7 +3,6 @@ import MusicKit
 
 struct ContentView: View {
     @StateObject private var viewModel = IntroQuizViewModel()
-    @State private var rotationAngle: Angle = .degrees(0)
     @FocusState private var isTextFieldFocused: Bool
     
     var body: some View {
@@ -48,10 +47,8 @@ struct ContentView: View {
             SettingsView(viewModel: viewModel)
                 .preferredColorScheme(.dark)
         }
-        .onAppear {
-            if viewModel.availableAlbums.isEmpty && viewModel.availablePlaylists.isEmpty {
-                Task { await viewModel.requestMusicAuthorization() }
-            }
+        .task {
+            await viewModel.requestMusicAuthorization()
         }
     }
     
@@ -149,72 +146,14 @@ struct ContentView: View {
             Spacer()
             
             if viewModel.gameState == .permissionDenied {
-                StatusMessageView(icon: "lock.shield.fill", title: "アクセス許可が必要", message: "設定アプリでメディアライブラリへの\nアクセスを許可してください", color: .red)
-            } else if viewModel.gameState == .noSongs {
-                StatusMessageView(icon: "music.note.list", title: "曲が見つかりません", message: "ライブラリに4曲以上のアルバムか\nプレイリストを追加してください", color: .orange)
+                StatusMessageView(
+                    icon: "lock.shield.fill",
+                    title: "Apple Musicへの許可が必要",
+                    message: "設定アプリでメディアとApple Musicへの\nアクセスを許可してください",
+                    color: .red
+                )
             } else {
-                // 選択パネル (コンパクト)
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 6) {
-                        
-                        Picker("Mode", selection: $viewModel.searchMode) {
-                            ForEach(SearchMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .scaleEffect(0.9)
-                        
-                        switch viewModel.searchMode {
-                        case .artist:
-                            HStack {
-                                Image(systemName: "person.fill")
-                                    .font(.caption)
-                                Picker("Artist", selection: $viewModel.selectedArtistName) {
-                                    ForEach(viewModel.availableArtists, id: \.self) { artist in
-                                        Text(artist).tag(artist)
-                                    }
-                                }
-                                .tint(.white)
-                                .labelsHidden()
-                                .scaleEffect(0.9)
-                            }
-                            .padding(.vertical, 0)
-                            .onChange(of: viewModel.selectedArtistName) { _, newArtist in
-                                viewModel.updateAlbums(for: newArtist)
-                            }
-                            
-                            if viewModel.albumsForSelectedArtist.isEmpty {
-                                Text("アルバムなし").font(.caption).foregroundStyle(.secondary)
-                                    .padding(4)
-                            } else {
-                                AlbumSelectionList(albums: viewModel.albumsForSelectedArtist, selectedID: $viewModel.selectedAlbumID)
-                            }
-                            
-                        case .playlist:
-                            if viewModel.availablePlaylists.isEmpty {
-                                Text("リストなし").font(.caption).foregroundStyle(.secondary)
-                                    .padding(4)
-                            } else {
-                                HStack {
-                                    Image(systemName: "music.note.list")
-                                        .font(.caption)
-                                    Picker("Playlist", selection: $viewModel.selectedPlaylistID) {
-                                        ForEach(viewModel.availablePlaylists, id: \.id) { playlist in
-                                            Text(playlist.name).tag(playlist.id as Playlist.ID?)
-                                        }
-                                    }
-                                    .tint(.white)
-                                    .labelsHidden()
-                                    .scaleEffect(0.9)
-                                }
-                                .padding(.vertical, 4)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: 300)
-                .padding(.horizontal)
+                CatalogSelectionView(viewModel: viewModel)
             }
             
             Spacer()
@@ -230,8 +169,8 @@ struct ContentView: View {
             }
             .buttonStyle(NeonButtonStyle(color: .cyan))
             .frame(maxWidth: 400)
-            .disabled(viewModel.gameState != .idle)
-            .opacity(viewModel.gameState != .idle ? 0.5 : 1)
+            .disabled(!viewModel.canStartQuiz)
+            .opacity(viewModel.canStartQuiz ? 1 : 0.5)
             
             Button(action: {
                 viewModel.settingsSheetIsPresented = true
