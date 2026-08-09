@@ -1,64 +1,68 @@
+import Combine
 import Foundation
 import MusicKit
-import Combine
 
-// MARK: - ViewModel
 @MainActor
-class IntroQuizViewModel: ObservableObject {
+final class IntroQuizViewModel: ObservableObject {
     @Published var gameState: GameState = .idle
     @Published var choices: [Song] = []
     @Published var correctSong: Song?
-    
-    // スコア関連
-    @Published var score: Int = 0
-    @Published var score2: Int = 0
-    
-    // ゲーム進行・計測プロパティ
-    @Published var questionLimit: Int = 10
-    @Published var currentQuestionNumber: Int = 0
-    @Published var lastAnswerTime: TimeInterval = 0.0
-    @Published var totalAnswerTime1: TimeInterval = 0.0
-    @Published var totalAnswerTime2: TimeInterval = 0.0
-    @Published var attemptCount1: Int = 0
-    @Published var attemptCount2: Int = 0
-    
-    private var introStartTime: Date?
+
+    @Published var score = 0
+    @Published var score2 = 0
+
+    @Published var questionLimit = 10
+    @Published var currentQuestionNumber = 0
+    @Published var lastAnswerTime: TimeInterval = 0
+    @Published var totalAnswerTime1: TimeInterval = 0
+    @Published var totalAnswerTime2: TimeInterval = 0
+    @Published var attemptCount1 = 0
+    @Published var attemptCount2 = 0
+
     let questionLimitOptions = [5, 10, 15, 20]
-    
-    @Published var isMultiplayer: Bool = false
+
+    @Published var isMultiplayer = false
     @Published var answeringPlayer: ActivePlayer = .player1
-    
+
     @Published var searchMode: SearchMode = .artist
-    
-    @Published var availableArtists: [String] = []
-    @Published var availableAlbums: [Album] = []
-    @Published var availablePlaylists: [Playlist] = []
-    
-    @Published var backgroundAlbums: [Album] = []
-    
-    @Published var selectedArtistName: String = ""
+    @Published var catalogSearchText = ""
+    @Published var artistResults: [Artist] = []
+    @Published var albumResults: [Album] = []
+    @Published var selectedArtistID: Artist.ID?
     @Published var selectedAlbumID: Album.ID?
-    @Published var selectedPlaylistID: Playlist.ID?
-    
-    @Published var albumsForSelectedArtist: [Album] = []
-    
-    @Published var choiceCount: Int = 4
+    @Published var backgroundAlbums: [Album] = []
+    @Published var isSearchingCatalog = false
+    @Published var hasSearchedCatalog = false
+    @Published var catalogErrorMessage: String?
+
+    @Published var choiceCount = 4
     let choiceCountOptions = [4, 6, 8]
 
     @Published var playMode: PlayMode = .manual
-    @Published var autoPlayEnabled: Bool = true
-    
-    @Published var settingsSheetIsPresented: Bool = false
-    
+    @Published var autoPlayEnabled = true
+    @Published var settingsSheetIsPresented = false
+
     @Published var difficulty: Difficulty = .hard
-    @Published var currentInput: String = ""
+    @Published var currentInput = ""
     @Published var suggestions: [Song] = []
-    
-    @Published var showRotatingArtwork: Bool = true
-    
+    @Published var showRotatingArtwork = true
+
     private let musicService: MusicServiceProtocol
     private var usedSongIDs: Set<Song.ID> = []
     private var currentSongPool: [Song] = []
+    private var introStartTime: Date?
+
+    var canStartQuiz: Bool {
+        gameState == .idle && selectedSourceIsReady && !isSearchingCatalog
+    }
+
+    var selectedAlbum: Album? {
+        albumResults.first { $0.id == selectedAlbumID }
+    }
+
+    var selectedArtist: Artist? {
+        artistResults.first { $0.id == selectedArtistID }
+    }
 
     init() {
         self.musicService = MusicService()
@@ -67,229 +71,214 @@ class IntroQuizViewModel: ObservableObject {
     init(musicService: MusicServiceProtocol) {
         self.musicService = musicService
     }
-    
+
     func requestMusicAuthorization() async {
+        gameState = .loading
+
         if await musicService.requestAuthorization() {
-            await loadSongsFromLibrary()
+            gameState = .idle
         } else {
-            print("Music access denied")
+            catalogErrorMessage = "設定アプリでApple Musicへのアクセスを許可してください"
             gameState = .permissionDenied
         }
     }
-    
-    func loadSongsFromLibrary() async {
-        gameState = .loading
+
+    func searchCatalog() async {
+        let term = catalogSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else {
+            catalogErrorMessage = "アーティスト名またはアルバム名を入力してください"
+            return
+        }
+
+        musicService.stop()
+        isSearchingCatalog = true
+        hasSearchedCatalog = true
+        catalogErrorMessage = nil
+        selectedArtistID = nil
+        selectedAlbumID = nil
+
+        defer { isSearchingCatalog = false }
+
         do {
-            let library = try await musicService.loadLibrary()
-            self.availableAlbums = library.albums
-            
-            let albumsWithArtwork = self.availableAlbums.filter { $0.artwork != nil }
-            self.backgroundAlbums = Array(albumsWithArtwork.shuffled().prefix(30))
-            
-            self.availablePlaylists = library.playlists
-            self.selectedPlaylistID = availablePlaylists.first?.id
-            
-            if self.availableAlbums.isEmpty && self.availablePlaylists.isEmpty {
-                print("ライブラリにアルバムもプレイリストもありません．")
-                gameState = .noSongs
-                return
+            let results = try await musicService.searchCatalog(for: term)
+            artistResults = results.artists
+            albumResults = results.albums
+            updateBackgroundAlbums(with: results.albums)
+
+            let isEmpty = searchMode == .artist
+                ? artistResults.isEmpty
+                : albumResults.isEmpty
+            if isEmpty {
+                catalogErrorMessage = "「\(term)」の検索結果がありません"
             }
-            
-            let artistNamesFromAlbums = Set(self.availableAlbums.map { $0.artistName })
-            self.availableArtists = Array(artistNamesFromAlbums).sorted()
-            
-            if let firstArtist = self.availableArtists.first {
-                self.selectedArtistName = firstArtist
-                self.updateAlbums(for: firstArtist)
-            }
-            
-            gameState = .idle
-            
         } catch {
-            print("ライブラリの読み込みに失敗しました: \(error)")
-            gameState = .idle
+            catalogErrorMessage = catalogErrorDescription(for: error)
         }
     }
-    
-    func updateAlbums(for artistName: String) {
-        albumsForSelectedArtist = availableAlbums.filter { $0.artistName == artistName }
-                                                 .sorted(by: { $0.title < $1.title })
-        selectedAlbumID = albumsForSelectedArtist.first?.id
+
+    func selectArtist(_ artist: Artist) {
+        selectedArtistID = artist.id
+        selectedAlbumID = nil
+        catalogErrorMessage = nil
     }
-    
+
+    func searchModeDidChange() {
+        musicService.stop()
+        selectedArtistID = nil
+        selectedAlbumID = nil
+        catalogErrorMessage = nil
+    }
+
     func startNewRound() async {
         if currentQuestionNumber >= questionLimit {
             gameState = .gameOver
             return
         }
-        
+
         gameState = .loading
-        
         musicService.stop()
-        
-        var songPool: [Song] = []
-        
+
+        let songPool: [Song]
         do {
             switch searchMode {
             case .artist:
-                guard let albumID = selectedAlbumID,
-                      let album = availableAlbums.first(where: { $0.id == albumID }) else {
-                    throw NSError(domain: "AppError", code: 2, userInfo: [NSLocalizedDescriptionKey: "アルバムが選択されていません"])
+                guard let artist = selectedArtist else {
+                    throw QuizSelectionError.artistNotSelected
                 }
-                print("アーティスト->アルバムモードで出題: \(album.title)")
+                songPool = try await musicService.songs(for: artist)
+            case .album:
+                guard let album = selectedAlbum else {
+                    throw QuizSelectionError.albumNotSelected
+                }
                 songPool = try await musicService.songs(in: album)
-            
-            case .playlist:
-                guard let playlistID = selectedPlaylistID,
-                      let playlist = availablePlaylists.first(where: { $0.id == playlistID }) else {
-                    throw NSError(domain: "AppError", code: 3, userInfo: [NSLocalizedDescriptionKey: "プレイリストが選択されていません"])
-                }
-                print("プレイリストモードで出題: \(playlist.name)")
-                songPool = try await musicService.songs(in: playlist)
             }
-            
         } catch {
-            print("出題プールの作成に失敗しました: \(error)")
+            catalogErrorMessage = catalogErrorDescription(for: error)
             gameState = .idle
             return
         }
-        
-        self.currentSongPool = songPool
-        
+
+        currentSongPool = songPool
         var availableSongPool = songPool.filter { !usedSongIDs.contains($0.id) }
-        
-        let countNeeded = (difficulty == .easy) ? choiceCount : 1
-        
+        let countNeeded = difficulty == .easy ? choiceCount : 1
+
         if availableSongPool.count < countNeeded {
-            print("このアルバム/プレイリストの曲をすべて出題しました．履歴をリセットします．")
             usedSongIDs.removeAll()
             availableSongPool = songPool
         }
-        
+
         guard songPool.count >= countNeeded else {
-            print("曲数が足りません．必要な数（\(countNeeded)曲）です．")
+            catalogErrorMessage = difficulty == .easy
+                ? "プレビューを再生できる曲が\(choiceCount)曲以上ある候補を選んでください"
+                : "選択した候補には再生できるプレビューがありません"
             gameState = .idle
             return
         }
-        
+
         let pool = availableSongPool.shuffled()
         let quizChoices = Array(pool.prefix(choiceCount))
-        
-        guard let target = (difficulty == .easy) ? quizChoices.randomElement() : pool.first else {
+
+        guard let target = difficulty == .easy
+            ? quizChoices.randomElement()
+            : pool.first else {
+            catalogErrorMessage = "出題する曲を選べませんでした"
             gameState = .idle
             return
         }
-        
-        self.choices = quizChoices
-        self.correctSong = target
-        self.usedSongIDs.insert(target.id)
-        self.currentInput = ""
-        self.suggestions = []
-        
-        self.currentQuestionNumber += 1
 
-        self.gameState = .ready
+        choices = quizChoices
+        correctSong = target
+        usedSongIDs.insert(target.id)
+        currentInput = ""
+        suggestions = []
+        currentQuestionNumber += 1
+        gameState = .ready
     }
-    
+
     func playBackgroundMusic(for album: Album) {
         Task {
             do {
                 let songs = try await musicService.songs(in: album)
                 if let song = songs.randomElement() {
-                    try await musicService.play(song, from: 0)
-                    print("背景再生開始: \(song.title) / \(album.title)")
+                    try await musicService.playPreview(song)
                 }
             } catch {
-                print("背景再生エラー: \(error)")
+                catalogErrorMessage = catalogErrorDescription(for: error)
             }
         }
     }
-    
+
     func updateSuggestions() {
-        if currentInput.isEmpty {
+        guard !currentInput.isEmpty else {
             suggestions = []
             return
         }
-        
-        suggestions = currentSongPool.filter { song in
-            let normalizedTitle = song.title.lowercased().folding(options: .diacriticInsensitive, locale: .current)
-            let normalizedInput = currentInput.lowercased().folding(options: .diacriticInsensitive, locale: .current)
-            
-            return normalizedTitle.hasPrefix(normalizedInput)
-        }
-        .prefix(5)
-        .sorted { $0.title.count < $1.title.count }
+
+        let normalizedInput = normalized(currentInput)
+        suggestions = currentSongPool
+            .filter { normalized($0.title).hasPrefix(normalizedInput) }
+            .prefix(5)
+            .sorted { $0.title.count < $1.title.count }
     }
 
     func playIntro() {
         guard let song = correctSong else { return }
-        
-        Task {
-            let startTime: TimeInterval = 0.0
-            
-            gameState = .playing
-            do {
-                try await musicService.play(song, from: startTime)
-                
-                self.introStartTime = Date()
-                
-                if playMode == .auto {
-                    let playDuration: TimeInterval = 3.0
-                    try await Task.sleep(nanoseconds: UInt64(playDuration * 1_000_000_000))
 
-                    if gameState == GameState.playing {
-                        print("自動モード: 3秒経過したため停止します．")
+        gameState = .playing
+
+        Task {
+            do {
+                try await musicService.playPreview(song)
+                introStartTime = Date()
+
+                if playMode == .auto {
+                    try await Task.sleep(for: .seconds(3))
+
+                    if gameState == .playing {
                         stopIntroAndShowChoices(for: .none)
                     }
-                } else {
-                    print("手動モード: ユーザーの操作を待機します．")
                 }
-                
             } catch {
-                print("再生エラー: \(error)")
-                musicService.pause()
+                catalogErrorMessage = catalogErrorDescription(for: error)
+                musicService.stop()
                 gameState = .idle
             }
         }
     }
-    
+
     func stopIntroAndShowChoices(for player: ActivePlayer = .player1) {
         if let start = introStartTime {
             let elapsed = Date().timeIntervalSince(start)
-            self.lastAnswerTime = elapsed
-            
+            lastAnswerTime = elapsed
+
             if player == .player2 {
-                self.totalAnswerTime2 += elapsed
-                self.attemptCount2 += 1
+                totalAnswerTime2 += elapsed
+                attemptCount2 += 1
             } else {
-                self.totalAnswerTime1 += elapsed
-                self.attemptCount1 += 1
+                totalAnswerTime1 += elapsed
+                attemptCount1 += 1
             }
-            
-            self.introStartTime = nil
+
+            introStartTime = nil
         } else {
-            self.lastAnswerTime = 0
+            lastAnswerTime = 0
         }
 
-        self.musicService.pause()
-        self.answeringPlayer = player
-        self.gameState = .answering
-        
+        musicService.pause()
+        answeringPlayer = player
+        gameState = .answering
+
         if difficulty == .hard {
             updateSuggestions()
         }
     }
-    
+
     func selectAnswer(_ song: Song) {
         guard let correct = correctSong else { return }
-        
-        if difficulty == .hard {
-            currentInput = ""
-            suggestions = []
-        }
-        
-        let isCorrect = (song.id == correct.id)
-        
+
+        clearTextAnswer()
+        let isCorrect = song.id == correct.id
+
         if isCorrect {
             if isMultiplayer {
                 if answeringPlayer == .player1 {
@@ -301,55 +290,96 @@ class IntroQuizViewModel: ObservableObject {
                 score += 1
             }
         }
-        
+
+        musicService.stop()
         gameState = .result(isCorrect)
-        
-        musicService.flushNowPlayingInfo()
     }
-    
+
     func skipQuestion() {
         guard correctSong != nil else { return }
-        
-        if difficulty == .hard {
-            currentInput = ""
-            suggestions = []
-        }
-        
-        gameState = .result(false)
-        
-        musicService.flushNowPlayingInfo()
-    }
-    
-    func returnToSettings() {
-        gameState = .idle
+
+        clearTextAnswer()
         musicService.stop()
-        musicService.flushNowPlayingInfo()
+        gameState = .result(false)
     }
-    
+
+    func returnToSettings() {
+        musicService.stop()
+        gameState = .idle
+    }
+
     func startQuiz() async {
         usedSongIDs.removeAll()
         score = 0
         score2 = 0
-        
         currentQuestionNumber = 0
-        totalAnswerTime1 = 0.0
-        totalAnswerTime2 = 0.0
+        totalAnswerTime1 = 0
+        totalAnswerTime2 = 0
         attemptCount1 = 0
         attemptCount2 = 0
-        lastAnswerTime = 0.0
-        
+        lastAnswerTime = 0
+        catalogErrorMessage = nil
+
         await startNewRound()
-        
-        if autoPlayEnabled && gameState == GameState.ready {
+
+        if autoPlayEnabled && gameState == .ready {
             playIntro()
         }
     }
-    
+
     func nextQuestion() async {
         await startNewRound()
-        
-        if autoPlayEnabled && gameState == GameState.ready {
+
+        if autoPlayEnabled && gameState == .ready {
             playIntro()
+        }
+    }
+
+    private func clearTextAnswer() {
+        guard difficulty == .hard else { return }
+        currentInput = ""
+        suggestions = []
+    }
+
+    private func updateBackgroundAlbums(with albums: [Album]) {
+        let artworkAlbums = albums.filter { $0.artwork != nil }
+        backgroundAlbums = Array(artworkAlbums.shuffled().prefix(30))
+    }
+
+    private var selectedSourceIsReady: Bool {
+        switch searchMode {
+        case .artist:
+            return selectedArtist != nil
+        case .album:
+            return selectedAlbum != nil
+        }
+    }
+
+    private func normalized(_ value: String) -> String {
+        value
+            .lowercased()
+            .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
+
+    private func catalogErrorDescription(for error: Error) -> String {
+        if let localizedError = error as? LocalizedError,
+           let description = localizedError.errorDescription {
+            return description
+        }
+        return "Apple Musicとの通信に失敗しました。MusicKitの設定と通信環境を確認してください"
+    }
+}
+
+private enum QuizSelectionError: LocalizedError {
+    case artistNotSelected
+    case albumNotSelected
+
+    var errorDescription: String? {
+        switch self {
+        case .artistNotSelected:
+            return "アーティストを選択してください"
+        case .albumNotSelected:
+            return "アルバムを選択してください"
         }
     }
 }
